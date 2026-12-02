@@ -31,6 +31,11 @@ additive migrations, no scope creep).
 - Routes: `POST /api/tasks/{id}/ready-for-check`; `GET /api/checks`, `POST /api/checks/{completion_id}/checked | send-back | undo` (all `require_owner`). Undoing a completion that's checked/sent back is 409 (`scheduling.UndoAfterCheck`; catch `UndoRefused`, the base of every undo refusal).
 - UI: `components/ToCheck.tsx` on Done Today (+ a link on the owner home while something waits), `KidHome` waiting/sent-back states, the TaskForm toggle. MCP: `list_waiting_for_check`, `mark_ready_for_check`, `mark_checked`, `send_back`, `undo_check`, `needs_check` on create/update_task.
 
+## Hearth integration (`/api/hearth`, device token)
+
+- Contract: `docs/hearth-integration.md`; router `routers/hearth.py`, reads composed in `services/hearth.py`. Routes: `/rooms`, `/next`, `/done-today`, `/kids`, `/focus` (read), `/complete`, `/undo`; every id a string, `member=` names the acting member (404 unknown, 400 non-numeric).
+- `GET /focus` (Home Base, 2026-12-02): `tasks` come from `scheduling.home_focus`, the same function `GET /api/focus` uses, so change the home screen there and both follow; `top_overdue` is `hearth.top_overdue` (definition in its docstring). Snake_case fields, unlike the wall's camelCase routes.
+
 ## ChatGPT connector (MCP server + OAuth 2.1)
 
 - Production MCP URL: `https://frontend-production-bd82b.up.railway.app/api/mcp` (the URL pasted into ChatGPT's "Add custom MCP server", auth OAuth). The browser and ChatGPT reach the backend only through the frontend's proxy: `next.config.ts` forwards `/api/*` and the three `/.well-known/oauth-*` paths. The public origin (issuer, resource) is `FRONTEND_URL`, never the Host header.

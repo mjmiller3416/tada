@@ -18,7 +18,9 @@ from app.config import settings as app_settings
 from app.database import get_db
 from app.main import app
 from app.models import CompletionLog, Room, Setting, Task, User
+from app.routers.auth import require_owner
 from app.services import completion, scheduling
+from app.services import hearth as hearth_service
 
 TOKEN = "test-token"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -357,3 +359,179 @@ class TestNextTaskForScope:
     def test_none_when_all_fresh(self, db, make_task, owner):
         _task(db, make_task, cadence_days=7, last_done_at=self.NOW - timedelta(hours=1))
         assert scheduling.next_task_for_scope(db, for_user_id=owner.id, now=self.NOW) is None
+
+
+# ---------------------------------------------------------------------------
+# GET /focus (Home Base: focus cards + the single most-overdue chore)
+# ---------------------------------------------------------------------------
+
+def _focus(client, member):
+    return client.get(f"/api/hearth/focus?member={member}", headers=AUTH)
+
+
+def _set(db, user, **values):
+    for key, value in values.items():
+        db.add(Setting(user_id=user.id, key=key, value=value))
+    db.flush()
+
+
+class TestFocusRoute:
+    def test_requires_device_token(self, client, owner):
+        assert client.get(f"/api/hearth/focus?member={owner.id}").status_code == 401
+        r = client.get(
+            f"/api/hearth/focus?member={owner.id}",
+            headers={"Authorization": "Bearer nope"},
+        )
+        assert r.status_code == 401
+
+    def test_unknown_member_is_404(self, client, db):
+        db.commit()
+        assert _focus(client, 999).status_code == 404
+
+    def test_bad_member_is_400(self, client, db):
+        db.commit()
+        assert _focus(client, "abc").status_code == 400
+
+    def test_tasks_match_api_focus_in_order(self, client, db, make_task, owner):
+        kitchen = _room(db, "Kitchen")
+        for i, days in enumerate([4, 30, 9, 14, 20]):
+            _task(
+                db, make_task, name=f"T{i}", cadence_days=7,
+                last_done_at=ago(days), room_id=kitchen.id,
+                estimated_minutes=5 + i,
+            )
+        _task(db, make_task, name="Fresh", cadence_days=7, last_done_at=ago(0))
+        db.commit()
+
+        app.dependency_overrides[require_owner] = lambda: owner
+        expected = client.get("/api/focus").json()["tasks"]
+        body = _focus(client, owner.id).json()
+
+        assert [t["id"] for t in body["tasks"]] == [str(t["id"]) for t in expected]
+        assert len(body["tasks"]) == 3  # daily_focus_count default
+        first = body["tasks"][0]
+        assert first == {
+            "id": str(expected[0]["id"]),
+            "name": "T1",
+            "room": "Kitchen",
+            "estimated_minutes": 6,
+        }
+
+    def test_honours_daily_focus_count(self, client, db, make_task, owner):
+        _set(db, owner, daily_focus_count="1")
+        for days in (10, 20, 30):
+            _task(db, make_task, cadence_days=7, last_done_at=ago(days))
+        db.commit()
+        assert len(_focus(client, owner.id).json()["tasks"]) == 1
+
+    def test_calm_home_is_empty_and_null(self, client, db, make_task, owner):
+        _task(db, make_task, cadence_days=7, last_done_at=ago(0))
+        db.commit()
+        assert _focus(client, owner.id).json() == {"tasks": [], "top_overdue": None}
+
+    def test_due_but_not_overdue_is_null(self, client, db, make_task, owner):
+        # ratio ~1.0: "due", on the home screen, but not overdue (< 1.2)
+        due = _task(db, make_task, cadence_days=10, last_done_at=ago(10))
+        db.commit()
+        body = _focus(client, owner.id).json()
+        assert [t["id"] for t in body["tasks"]] == [str(due.id)]
+        assert body["top_overdue"] is None
+
+    def test_top_overdue_shape_and_rounding(self, client, db, make_task, owner):
+        bath = _room(db, "Bathroom")
+        worst = _task(
+            db, make_task, name="Scrub tub", cadence_days=3, last_done_at=ago(7),
+            room_id=bath.id, estimated_minutes=15,
+        )
+        _task(db, make_task, name="Less", cadence_days=7, last_done_at=ago(10))
+        db.commit()
+        top = _focus(client, owner.id).json()["top_overdue"]
+        assert top["id"] == str(worst.id)
+        assert top["name"] == "Scrub tub"
+        assert top["room"] == "Bathroom"
+        assert top["estimated_minutes"] == 15
+        assert top["band"] == "overdue"
+        assert top["ratio"] == 2.33  # 7 / 3, two decimals
+        done = datetime.fromisoformat(top["last_done_at"])
+        assert done.utcoffset() == timedelta(0)
+        assert abs(done - ago(7)) < timedelta(minutes=1)
+
+    def test_never_done_counts_as_overdue(self, client, db, make_task, owner):
+        never = _task(db, make_task, name="Never", last_done_at=None)
+        db.commit()
+        top = _focus(client, owner.id).json()["top_overdue"]
+        assert top["id"] == str(never.id)
+        assert top["ratio"] == scheduling.NEVER_DONE_RATIO
+        assert top["last_done_at"] is None
+
+    def test_snoozed_is_excluded(self, client, db, make_task, owner):
+        _task(
+            db, make_task, name="Resting", cadence_days=7, last_done_at=ago(70),
+            snoozed_until=datetime.now(timezone.utc) + timedelta(days=1),
+        )
+        next_worst = _task(db, make_task, name="Next", cadence_days=7, last_done_at=ago(14))
+        db.commit()
+        body = _focus(client, owner.id).json()
+        assert body["top_overdue"]["id"] == str(next_worst.id)
+        assert "Resting" not in [t["name"] for t in body["tasks"]]
+
+    def test_only_her_recurring_chores(self, client, db, make_task, owner, kid):
+        # Far dirtier than the winner, but not "an active chore of hers":
+        _task(db, make_task, name="Kid's", assignee_id=kid.id, last_done_at=ago(90))
+        _task(db, make_task, name="Project", task_type="project", last_done_at=ago(90))
+        _task(db, make_task, name="Maint", task_type="maintenance", last_done_at=ago(90))
+        _task(db, make_task, name="Zone", task_type="zone", last_done_at=ago(90))
+        _task(db, make_task, name="Off", is_active=False, last_done_at=ago(90))
+        mine = _task(db, make_task, name="Mine", assignee_id=owner.id, last_done_at=ago(14))
+        db.commit()
+        assert _focus(client, owner.id).json()["top_overdue"]["id"] == str(mine.id)
+
+    def test_writes_nothing(self, client, db, make_task, owner):
+        task = _task(db, make_task, cadence_days=7, last_done_at=ago(30))
+        db.commit()
+        before = (task.last_done_at, task.snoozed_until)
+        settings_before = db.scalars(select(Setting)).all()
+        assert _focus(client, owner.id).status_code == 200
+        assert not db.new and not db.dirty and not db.deleted
+        db.expire_all()
+        assert db.scalars(select(CompletionLog)).all() == []
+        assert len(db.scalars(select(Setting)).all()) == len(settings_before)
+        assert (task.last_done_at, task.snoozed_until) == before
+
+
+class TestTopOverdueService:
+    NOW = datetime(2026, 7, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+    def _top(self, db, owner):
+        return hearth_service.top_overdue(db, owner.id, timezone.utc, self.NOW)
+
+    def test_highest_ratio_wins(self, db, make_task, owner):
+        _task(db, make_task, cadence_days=7, last_done_at=self.NOW - timedelta(days=10))
+        worst = _task(db, make_task, cadence_days=2, last_done_at=self.NOW - timedelta(days=5))
+        assert self._top(db, owner) is worst
+
+    def test_tie_goes_to_longest_since_done(self, db, make_task, owner):
+        # both exactly ratio 2.0; the one done longer ago wins
+        _task(db, make_task, cadence_days=1, last_done_at=self.NOW - timedelta(days=2))
+        older = _task(db, make_task, cadence_days=2, last_done_at=self.NOW - timedelta(days=4))
+        assert self._top(db, owner) is older
+
+    def test_never_done_beats_an_equal_ratio(self, db, make_task, owner):
+        # cadence 2, done 3 days ago = 1.5 = NEVER_DONE_RATIO
+        _task(db, make_task, cadence_days=2, last_done_at=self.NOW - timedelta(days=3))
+        never = _task(db, make_task, cadence_days=2, last_done_at=None)
+        assert self._top(db, owner) is never
+
+    def test_full_tie_goes_to_lowest_id(self, db, make_task, owner):
+        first = _task(db, make_task, name="A", last_done_at=None)
+        _task(db, make_task, name="B", last_done_at=None)
+        assert self._top(db, owner) is first
+
+    def test_lanes_active_admits_maintenance(self, db, make_task, owner):
+        _set(db, owner, zone_lane_enabled="true", zones_enabled="true")
+        maint = _task(
+            db, make_task, task_type="maintenance", cadence_days=30,
+            last_done_at=self.NOW - timedelta(days=90),
+        )
+        _task(db, make_task, cadence_days=7, last_done_at=self.NOW - timedelta(days=10))
+        assert self._top(db, owner) is maint

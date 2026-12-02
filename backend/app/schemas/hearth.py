@@ -37,6 +37,31 @@ class HearthNextResponse(BaseModel):
     task: HearthTask | None
 
 
+class HearthFocusTask(BaseModel):
+    """One home-screen card for Home Base (GET /api/hearth/focus). Field
+    names are snake_case: this route's contract is Hearth's Home Base
+    aggregator, not the wall client."""
+
+    id: str
+    name: str
+    room: str | None
+    estimated_minutes: int
+
+
+class HearthOverdueTask(HearthFocusTask):
+    """The member's single most-overdue chore. Unlike /next, this one does
+    carry the decay ratio: Home Base asked for it to say how overdue."""
+
+    band: str  # always "overdue" (scheduling.band_for_ratio)
+    ratio: float  # dirtiness ratio, 2 decimals; never-done = NEVER_DONE_RATIO
+    last_done_at: datetime | None  # UTC; null = never done
+
+
+class HearthFocusResponse(BaseModel):
+    tasks: list[HearthFocusTask]
+    top_overdue: HearthOverdueTask | None
+
+
 class HearthCompletion(BaseModel):
     completionId: str
     taskName: str

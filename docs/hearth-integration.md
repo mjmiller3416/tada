@@ -116,6 +116,23 @@ Hearth treats any non-2xx as "couldn't undo" and reconciles on the next poll.
 // 204 (no body)
 ```
 
+### `GET /focus?member=<memberId>` (added 2026-12-02, Home Base)
+Read-only, for Hearth's Home Base summary. `tasks` = exactly that member's
+home-screen cards (`GET /api/focus`: `daily_focus_count`, lanes dispatch, her
+timezone, no effort filter), in order, `[]` when nothing is due. `top_overdue` =
+her single most-overdue chore or null: active recurring chores that are
+unassigned or hers (lanes off: routine + weekly_blessing; lanes on: + maintenance;
+never zone missions or projects), not resting, ratio >= 1.2 (never done = 1.5);
+highest ratio, then longest since done (never first), then lowest id. It may
+also be one of `tasks`. Unlike `/next`, it carries the ratio (2 decimals).
+Unknown member `404`, non-numeric `400`.
+```jsonc
+// 200
+{ "tasks": [ { "id": "12", "name": "Wipe counters", "room": "Kitchen", "estimated_minutes": 10 } ],
+  "top_overdue": { "id": "31", "name": "Scrub tub", "room": "Bathroom", "estimated_minutes": 15,
+                   "band": "overdue", "ratio": 2.31, "last_done_at": "2026-11-25T14:02:11+00:00" } }
+```
+
 ### Parent check (added 2026-11-14, optional fields only)
 A chore can need a parent check (Tada's `needs_check`). A kid's completion of
 one — from the wall too — is "ready to check" until a parent marks it checked

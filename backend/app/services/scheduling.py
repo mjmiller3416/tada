@@ -741,6 +741,35 @@ def next_task_for_scope(
     return tasks[0] if tasks else None
 
 
+def home_focus(
+    db: Session,
+    *,
+    for_user_id: int,
+    effort: str | None = None,
+    now: datetime | None = None,
+    tz: tzinfo | None = None,
+) -> list[Task]:
+    """The member's home-screen cards (SPEC §6), in order — the one
+    definition GET /api/focus and Hearth's /api/hearth/focus both serve.
+
+    The count is the member's daily_focus_count setting. With the Phase 11
+    lanes active it is the composer (routine / current-zone mission /
+    routine); otherwise the legacy global-decay daily_focus — the same
+    dispatch as next_task_for_scope. `tz` should be the member's own
+    timezone (it anchors the preferred-day boost and the zone week). Reads
+    only: nothing is written."""
+    from app.services import settings_service
+
+    limit = int(settings_service.get_setting(db, for_user_id, "daily_focus_count"))
+    if settings_service.lanes_active(db, for_user_id):
+        return compose_focus(
+            db, limit=limit, for_user_id=for_user_id, effort=effort, now=now, tz=tz
+        )
+    return daily_focus(
+        db, limit=limit, for_user_id=for_user_id, effort=effort, now=now, tz=tz
+    )
+
+
 def _local_week_start(now: datetime, tz: tzinfo | None) -> datetime:
     """Monday 00:00 in the member's local timezone (aware) — the fixed
     reset boundary for weekly chores. A chore done on or after it counts

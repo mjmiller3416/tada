@@ -38,18 +38,15 @@ def daily_focus(
     count comes from the daily_focus_count setting. With the Phase 11
     lanes active, the composer sources the same cards across lanes —
     routine / one current-zone mission / routine; otherwise (the
-    permanent rollback boundary) the legacy global-decay path."""
-    limit = int(settings_service.get_setting(db, current_user.id, "daily_focus_count"))
+    permanent rollback boundary) the legacy global-decay path. The
+    dispatch lives in scheduling.home_focus."""
     effort = effort if effort in ("quick", "deep") else None
     tz = settings_service.user_timezone(db, current_user.id)
-    if settings_service.lanes_active(db, current_user.id):
-        tasks = scheduling.compose_focus(
-            db, limit=limit, for_user_id=current_user.id, effort=effort, tz=tz
-        )
-    else:
-        tasks = scheduling.daily_focus(
-            db, limit=limit, for_user_id=current_user.id, effort=effort, tz=tz
-        )
+    # Shared with Hearth's /api/hearth/focus, so the wall shows exactly
+    # these cards.
+    tasks = scheduling.home_focus(
+        db, for_user_id=current_user.id, effort=effort, tz=tz
+    )
     # ctx supplies the mission card's zone label; composed cards are all
     # in-window, so no "waiting" band can appear here.
     ctx = scheduling.presentation_context(db, current_user.id, tz=tz)

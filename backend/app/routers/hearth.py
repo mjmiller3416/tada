@@ -12,7 +12,7 @@ is gated on HEARTH_DEVICE_TOKEN: unset means the integration is off and
 every route returns 503 — the permanent, config-only rollback boundary.
 """
 
-from datetime import timezone, tzinfo
+from datetime import datetime, timezone, tzinfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy import select
@@ -29,10 +29,13 @@ from app.schemas.hearth import (
     HearthCompleteResponse,
     HearthCompletion,
     HearthDoneTodayResponse,
+    HearthFocusResponse,
+    HearthFocusTask,
     HearthKid,
     HearthKidChore,
     HearthKidsResponse,
     HearthNextResponse,
+    HearthOverdueTask,
     HearthRoom,
     HearthRoomsResponse,
     HearthTask,
@@ -161,6 +164,56 @@ def next_task(
             name=task.name,
             room=task.room.name if task.room else None,
         )
+    )
+
+
+@router.get("/focus", response_model=HearthFocusResponse)
+def focus(
+    member: str,
+    _: None = Depends(require_hearth_device),
+    db: Session = Depends(get_db),
+) -> HearthFocusResponse:
+    """Home Base's chores card: the member's home-screen focus cards and
+    her single most-overdue chore. Read-only (nothing is completed,
+    snoozed or set).
+
+    `tasks` is exactly what GET /api/focus shows that member right now
+    (scheduling.home_focus: daily_focus_count, lanes dispatch, her
+    timezone, no effort filter), in order; [] when nothing is due.
+    `top_overdue` is services/hearth.top_overdue (recurring chores of
+    hers, not resting, ratio >= BAND_OVERDUE), or null; it may also be
+    one of `tasks`."""
+    acting = _resolve_member(db, member)
+    tz = settings_service.user_timezone(db, acting.id)
+    now = datetime.now(timezone.utc)
+    cards = scheduling.home_focus(db, for_user_id=acting.id, now=now, tz=tz)
+    worst = hearth_service.top_overdue(db, acting.id, tz, now)
+    top = None
+    if worst is not None:
+        ratio = scheduling.dirtiness_ratio(worst, now)
+        last = worst.last_done_at
+        if last is not None:
+            last = _localize(last, timezone.utc)
+        top = HearthOverdueTask(
+            id=str(worst.id),
+            name=worst.name,
+            room=worst.room.name if worst.room else None,
+            estimated_minutes=worst.estimated_minutes,
+            band=scheduling.band_for_ratio(ratio),
+            ratio=round(ratio, 2),
+            last_done_at=last,
+        )
+    return HearthFocusResponse(
+        tasks=[
+            HearthFocusTask(
+                id=str(task.id),
+                name=task.name,
+                room=task.room.name if task.room else None,
+                estimated_minutes=task.estimated_minutes,
+            )
+            for task in cards
+        ],
+        top_overdue=top,
     )
 
 

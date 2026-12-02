@@ -7,7 +7,7 @@ composes existing pieces (scheduling.chores_for_user, the CompletionLog
 day window) rather than adding a parallel chore system.
 """
 
-from datetime import datetime, time, timedelta, tzinfo
+from datetime import datetime, time, timedelta, timezone, tzinfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.models.completion_log import CompletionLog
 from app.models.task import Task
 from app.models.user import User
-from app.services import parent_check, scheduling
+from app.services import parent_check, scheduling, settings_service
 
 
 def _local_day_bounds(tz: tzinfo) -> tuple[datetime, datetime]:
@@ -121,3 +121,54 @@ def kids_chores(
         ]
         boards.append((kid, entries))
     return boards
+
+
+def top_overdue(
+    db: Session, member_id: int, tz: tzinfo, now: datetime
+) -> Task | None:
+    """The member's single most-overdue chore, for Home Base, or None.
+
+    The pool is the recurring part of what her home focus draws from, so
+    it is "an active chore of hers" in the app's own terms:
+    - lanes active: scheduling.recurring_candidates (routine,
+      weekly_blessing, maintenance);
+    - lanes off (production today): scheduling.candidate_tasks, which
+      already leaves out maintenance and projects, narrowed to
+      RECURRING_TYPES — i.e. routine and weekly_blessing.
+    Either way: active only, unassigned or assigned to her (a kid's or
+    another member's chore is delegated work, not hers), resting
+    (snoozed) tasks excluded (`resting_fallback=False`), zone missions
+    excluded (their out-of-window ratio is never debt) and projects
+    excluded (manual only). List items aren't Tasks.
+
+    Overdue = dirtiness_ratio >= BAND_OVERDUE (never-done counts as
+    NEVER_DONE_RATIO). Highest ratio wins; ties go to the longest since
+    last_done_at (never done first), then the lowest id. Reads only."""
+    if settings_service.lanes_active(db, member_id):
+        pool = scheduling.recurring_candidates(
+            db, for_user_id=member_id, resting_fallback=False, now=now, tz=tz
+        )
+    else:
+        pool = [
+            task
+            for task in scheduling.candidate_tasks(
+                db, for_user_id=member_id, resting_fallback=False, now=now, tz=tz
+            )
+            if task.task_type in scheduling.RECURRING_TYPES
+        ]
+    overdue = [
+        task
+        for task in pool
+        if scheduling.dirtiness_ratio(task, now) >= scheduling.BAND_OVERDUE
+    ]
+    if not overdue:
+        return None
+    never = datetime.min.replace(tzinfo=timezone.utc)
+
+    def sort_key(task: Task):
+        last = task.last_done_at
+        if last is not None and last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)  # SQLite: naive UTC
+        return (-scheduling.dirtiness_ratio(task, now), last or never, task.id)
+
+    return min(overdue, key=sort_key)
