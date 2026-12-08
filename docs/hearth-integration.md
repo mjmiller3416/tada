@@ -133,6 +133,54 @@ Unknown member `404`, non-numeric `400`.
                    "band": "overdue", "ratio": 2.31, "last_done_at": "2026-11-25T14:02:11+00:00" } }
 ```
 
+### `GET /me?member=<memberId>` (added 2026-12-08, the personal tile)
+Read-only. One member's wins, for the tile on their own Hearth page: their
+streak, what they finished today and this week, the badges they've earned. Any
+member (owner or kid). Snake_case like `/focus`. Unknown member `404`,
+non-numeric `400`.
+
+**Counts up only.** Every field is something the member did or earned. Nothing
+in this response comes from undone work, and nothing that does may be added to
+it: no backlog size, nothing remaining, due or overdue, no ratio or band, no
+target, no "X of Y". This is Tada's "guide, don't list" and Hearth's D4: a
+number of things left turns the tile back into the list. For the same reason
+Hearth must not pair these numbers with a denominator from another route
+(`/focus`, `/kids`). The response has exactly the seven fields below; a test
+pins the set.
+
+- `first_name`: the first word of the member's name.
+- `streak`: live, not the stored number (which only moves on a completion and
+  goes stale after idle days). Tada's own streak rules (one missed day is
+  forgiven, vacation days are neutral) are applied to the member's last active
+  day as of today in their timezone. `0` once the streak has ended: show no
+  streak then. Never say one was lost; a broken streak is never announced.
+- `longest_streak`: their best run. Never goes down.
+- `done_today`: completions today, the member's local day. The same set
+  `/done-today` lists.
+- `done_this_week`: completions since Monday 00:00 in the member's timezone (a
+  Sunday-evening completion belongs to the week that is ending, even when UTC
+  already says Monday).
+- `minutes_this_week`: the sum of those completions' tasks' time estimates
+  (`estimated_minutes`). An estimate, not timed work; a task done twice counts
+  twice.
+- A completion a parent sent back isn't counted in any of the three, as on
+  `/done-today`; ready-to-check and checked ones are. The three drop by one when
+  a completion is undone or sent back, and otherwise only rise until the day or
+  week turns over.
+- `badges`: every badge the member has earned, newest first, `earned_at` in UTC.
+  Only earned badges are sent; there is no list of the unearned. Kids earn none
+  (`[]`). Tada keeps a streak and the counts for kids too, but its own kid
+  screens show no streak or rewards (spec §6): whether a kid's tile shows them is
+  Hearth's call.
+```jsonc
+// 200
+{ "first_name": "Maryann", "streak": 4, "longest_streak": 12,
+  "done_today": 3, "done_this_week": 11, "minutes_this_week": 85,
+  "badges": [ { "code": "tasks_10", "name": "Perfect Ten",
+                "description": "Ten tasks checked off. Quietly unstoppable.",
+                "emoji": "✨", "earned_at": "2026-12-01T15:04:05Z" } ] }
+```
+
 ### Parent check (added 2026-11-14, optional fields only)
 A chore can need a parent check (Tada's `needs_check`). A kid's completion of
 one — from the wall too — is "ready to check" until a parent marks it checked

@@ -7,15 +7,28 @@ composes existing pieces (scheduling.chores_for_user, the CompletionLog
 day window) rather than adding a parallel chore system.
 """
 
-from datetime import datetime, time, timedelta, timezone, tzinfo
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
+from app.models.badge import UserBadge
 from app.models.completion_log import CompletionLog
 from app.models.task import Task
 from app.models.user import User
 from app.services import parent_check, scheduling, settings_service
+
+
+@dataclass
+class MemberWins:
+    """What one member has finished, for the personal tile (GET /me).
+    Every number counts completions that happened; none is derived from
+    what is not done."""
+
+    done_today: int
+    done_this_week: int
+    minutes_this_week: int
 
 
 def _local_day_bounds(tz: tzinfo) -> tuple[datetime, datetime]:
@@ -24,6 +37,16 @@ def _local_day_bounds(tz: tzinfo) -> tuple[datetime, datetime]:
     local_today = datetime.now(tz).date()
     day_start = datetime.combine(local_today, time.min, tzinfo=tz)
     return day_start, day_start + timedelta(days=1)
+
+
+def _day_start_utc(day: date, tz: tzinfo) -> datetime:
+    """Local midnight starting `day` in `tz`, as a UTC instant. A bound
+    sent to the database in UTC compares exactly on Postgres (timestamptz)
+    and on SQLite, which keeps naive UTC and would read a bound with a
+    local offset by its wall-clock digits. The same conversion
+    services/orbit.py makes, repeated here rather than imported: the two
+    integrations stay independent."""
+    return datetime.combine(day, time.min, tzinfo=tz).astimezone(timezone.utc)
 
 
 def member_completions_today(
@@ -172,3 +195,87 @@ def top_overdue(
         return (-scheduling.dirtiness_ratio(task, now), last or never, task.id)
 
     return min(overdue, key=sort_key)
+
+
+def _done_in_window(
+    db: Session, member_id: int, start: datetime, end: datetime
+) -> tuple[int, int]:
+    """(completions, minutes) for one member in [start, end), both UTC
+    instants. A completion counts by the app's one rule
+    (parent_check.counts_as_done: a chore a parent sent back wasn't
+    done), the filter /done-today uses. Minutes are the sum of those
+    completions' tasks' estimated_minutes, a task done twice counted
+    twice; a completion whose task has no estimate adds 0 (outer join +
+    coalesce), it is still a completion."""
+    count, minutes = db.execute(
+        select(
+            func.count(CompletionLog.id),
+            func.coalesce(func.sum(Task.estimated_minutes), 0),
+        )
+        .select_from(CompletionLog)
+        .outerjoin(Task, CompletionLog.task_id == Task.id)
+        .where(
+            CompletionLog.completed_by == member_id,
+            CompletionLog.completed_at >= start,
+            CompletionLog.completed_at < end,
+            parent_check.counts_as_done(),
+        )
+    ).one()
+    return int(count), int(minutes)
+
+
+def member_wins(
+    db: Session, member_id: int, tz: tzinfo, now: datetime
+) -> MemberWins:
+    """What the member has finished today and this week, for the personal
+    tile on their Hearth page.
+
+    "Today" is their local calendar day and the week starts on Monday in
+    that same zone (`tz`, the member's own, as /done-today uses), so a
+    Sunday-evening completion belongs to the week that is ending even
+    when UTC already says Monday. Monday-start is the week the rest of
+    the app keeps (weekly chores reset on Monday; services/orbit.py
+    counts the same way).
+
+    Counts up only, by design ("guide, don't list"; Hearth spec D4): this
+    reads completions and nothing else. It must never grow a number that
+    comes from undone work (what is left, due or overdue, a ratio, a
+    target, "X of Y"): the tile exists to show what she did, and a
+    denominator would turn it back into the list. Reads only."""
+    today = now.astimezone(tz).date()
+    monday = today - timedelta(days=today.weekday())
+    done_today, _ = _done_in_window(
+        db,
+        member_id,
+        _day_start_utc(today, tz),
+        _day_start_utc(today + timedelta(days=1), tz),
+    )
+    done_this_week, minutes_this_week = _done_in_window(
+        db,
+        member_id,
+        _day_start_utc(monday, tz),
+        _day_start_utc(monday + timedelta(days=7), tz),
+    )
+    return MemberWins(
+        done_today=done_today,
+        done_this_week=done_this_week,
+        minutes_this_week=minutes_this_week,
+    )
+
+
+def earned_badges(db: Session, member_id: int) -> list[UserBadge]:
+    """Every badge the member has earned, newest first (badges earned in
+    the same moment: the later award first), badge eager-loaded. The same
+    read as Done Today's.
+
+    Only earned badges exist as rows, so there is no list of the unearned
+    to leak (SPEC §5: accumulation, never a checklist). A kid has none:
+    services/badges.py awards to owners only (SPEC §6)."""
+    return list(
+        db.scalars(
+            select(UserBadge)
+            .options(joinedload(UserBadge.badge, innerjoin=True))
+            .where(UserBadge.user_id == member_id)
+            .order_by(UserBadge.earned_at.desc(), UserBadge.id.desc())
+        ).all()
+    )

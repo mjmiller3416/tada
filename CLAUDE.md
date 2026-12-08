@@ -33,8 +33,9 @@ additive migrations, no scope creep).
 
 ## Hearth integration (`/api/hearth`, device token)
 
-- Contract: `docs/hearth-integration.md`; router `routers/hearth.py`, reads composed in `services/hearth.py`. Routes: `/rooms`, `/next`, `/done-today`, `/kids`, `/focus` (read), `/complete`, `/undo`; every id a string, `member=` names the acting member (404 unknown, 400 non-numeric).
+- Contract: `docs/hearth-integration.md`; router `routers/hearth.py`, reads composed in `services/hearth.py`. Routes: `/rooms`, `/next`, `/done-today`, `/kids`, `/focus`, `/me` (read), `/complete`, `/undo`; every id a string, `member=` names the acting member (404 unknown, 400 non-numeric).
 - `GET /focus` (Home Base, 2026-12-02): `tasks` come from `scheduling.home_focus`, the same function `GET /api/focus` uses, so change the home screen there and both follow; `top_overdue` is `hearth.top_overdue` (definition in its docstring). Snake_case fields, unlike the wall's camelCase routes.
+- `GET /me` (Hearth's personal tile, 2026-12-08): COUNTS UP ONLY. Never add a field that comes from undone work (backlog, remaining/due/overdue, ratio, "X of Y"); `TestMeRoute` pins the seven keys. `streak` is `streaks.live_streak`, because the stored `User.current_streak` only moves on a completion and is stale after idle days (Done Today and Orbit still show the stored one). Counts are `hearth.member_wins`: the member's local day and Monday-start week, bounds converted to UTC (SQLite compares a local-offset bound by its digits).
 
 ## ChatGPT connector (MCP server + OAuth 2.1)
 

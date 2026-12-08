@@ -62,6 +62,43 @@ class HearthFocusResponse(BaseModel):
     top_overdue: HearthOverdueTask | None
 
 
+class HearthBadge(BaseModel):
+    """A badge the member has earned (GET /api/hearth/me). Only earned
+    badges are ever sent, each with when it was earned (SPEC §5:
+    accumulation, never a checklist of the unearned). `code` is the
+    stable identity (services/badges.SEED_BADGES); there is no id."""
+
+    code: str
+    name: str
+    description: str
+    emoji: str
+    earned_at: datetime  # UTC
+
+
+class HearthMeResponse(BaseModel):
+    """One member's wins, for the personal tile on their own Hearth page
+    (GET /api/hearth/me). Snake_case, like /focus.
+
+    COUNTS UP ONLY. Every field is something the member did or earned.
+    Nothing here may come from undone work: no backlog size, nothing
+    remaining, due or overdue, no ratio or band, no target, no "X of Y".
+    This is the rule both apps are built on (Tada's "guide, don't list";
+    Hearth spec D4), and a tile with a denominator is the list again.
+    Before adding a field, ask whether it could ever tell her how much is
+    left; if it could, it doesn't belong. tests/test_hearth.py pins the
+    exact key set so an addition is a decision, not an accident."""
+
+    first_name: str
+    # Live (services/streaks.live_streak), not the stored number: 0 once
+    # the streak has ended, which means "nothing to show", never a loss.
+    streak: int
+    longest_streak: int
+    done_today: int
+    done_this_week: int  # Monday-start week in the member's timezone
+    minutes_this_week: int  # sum of estimated_minutes of this week's completions
+    badges: list[HearthBadge]  # newest first; [] for a kid
+
+
 class HearthCompletion(BaseModel):
     completionId: str
     taskName: str

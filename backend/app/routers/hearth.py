@@ -25,6 +25,7 @@ from app.models.room import Room
 from app.models.task import Task
 from app.models.user import User
 from app.schemas.hearth import (
+    HearthBadge,
     HearthCompleteRequest,
     HearthCompleteResponse,
     HearthCompletion,
@@ -34,6 +35,7 @@ from app.schemas.hearth import (
     HearthKid,
     HearthKidChore,
     HearthKidsResponse,
+    HearthMeResponse,
     HearthNextResponse,
     HearthOverdueTask,
     HearthRoom,
@@ -41,7 +43,13 @@ from app.schemas.hearth import (
     HearthTask,
     HearthUndoRequest,
 )
-from app.services import auth_service, completion, scheduling, settings_service
+from app.services import (
+    auth_service,
+    completion,
+    scheduling,
+    settings_service,
+    streaks,
+)
 from app.services import hearth as hearth_service
 
 router = APIRouter(prefix="/api/hearth", tags=["hearth"])
@@ -271,6 +279,54 @@ def kids(
             )
             for kid, entries in hearth_service.kids_chores(db, tz)
         ]
+    )
+
+
+@router.get("/me", response_model=HearthMeResponse)
+def me(
+    member: str,
+    _: None = Depends(require_hearth_device),
+    db: Session = Depends(get_db),
+) -> HearthMeResponse:
+    """One member's wins, for the personal tile on their own Hearth page:
+    their streak, what they've finished today and this week, and the
+    badges they've earned. Read-only, any member (owner or kid).
+
+    COUNTS UP ONLY: nothing in this response comes from undone work (see
+    HearthMeResponse). Don't add what is left, due or overdue here; the
+    wall shows her one task at a time elsewhere (/next), never a total.
+
+    - `streak` is live (streaks.live_streak): the stored number only
+      moves on a completion, so it is checked against today in the
+      member's timezone and reads 0 once the streak has ended.
+      `longest_streak` is the stored best, which never goes down.
+    - `done_today`, `done_this_week`, `minutes_this_week` are
+      services/hearth.member_wins: completions that count as done, the
+      member's local day and Monday-start week.
+    - `badges` are the earned ones, newest first; a kid has none
+      (badges are for owners, SPEC §6), so `[]`."""
+    acting = _resolve_member(db, member)
+    tz = settings_service.user_timezone(db, acting.id)
+    now = datetime.now(timezone.utc)
+    wins = hearth_service.member_wins(db, acting.id, tz, now)
+    name_parts = acting.name.split()
+    return HearthMeResponse(
+        first_name=name_parts[0] if name_parts else acting.name,
+        streak=streaks.live_streak(db, acting, now),
+        longest_streak=acting.longest_streak,
+        done_today=wins.done_today,
+        done_this_week=wins.done_this_week,
+        minutes_this_week=wins.minutes_this_week,
+        badges=[
+            HearthBadge(
+                code=earned.badge.code,
+                name=earned.badge.name,
+                description=earned.badge.description,
+                emoji=earned.badge.emoji,
+                earned_at=_localize(earned.earned_at, timezone.utc),
+            )
+            for earned in hearth_service.earned_badges(db, acting.id)
+        ],
     )
 
 
